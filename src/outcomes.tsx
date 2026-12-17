@@ -39,8 +39,9 @@ const statusText = (call: RecordData) => statusLabels[statusOf(call)] || display
 const optedStatuses = new Set(['opt_out','opted_out','do_not_call','dnc','optout'])
 const pendingStatuses = new Set(['queued','pending','scheduled','draft','skipped','cancelled','canceled'])
 const answeredStatuses = new Set(['completed','done','success','answered','connected','opted_out','opt_out','declined','successful'])
-const extraction = (call: RecordData): any => call.extraction ?? call.structuredResult ?? call.structured ?? call.result ?? call.results ?? call.extractedData ?? call.fields
-const rowOutput = (call: RecordData): RecordData[] => {
+const extraction = (call: RecordData): any => call.extraction ?? call.structuredResult ?? call.structured ?? call.extracted ?? call.results ?? call.extractedData ?? call.fields ?? call.result
+const rowOutput = (call: RecordData, many = false): RecordData[] => {
+  if (many && Array.isArray(call.items)) return array(call.items).map(v => record(v.values) ? v.values : v)
   const value = extraction(call)
   if (Array.isArray(value)) return array(value).map(v => record(v.values) ? v.values : v)
   if (!record(value)) return []
@@ -57,6 +58,8 @@ const rowOutput = (call: RecordData): RecordData[] => {
   }
   return Object.keys(value).length ? [value] : []
 }
+const labels: Record<string, string> = { product: 'Продукт', volume: 'Объём', unit: 'Ед. изм.', delivery: 'Срок поставки', item_id: 'ID позиции' }
+
 const fieldList = (campaign?: RecordData): Field[] => {
   const schema = campaign?.schema?.schema ?? campaign?.extractionSchema ?? campaign?.resultSchema ?? campaign?.schema
   const fields = campaign?.fields ?? schema?.fields ?? schema?.items?.fields ?? schema?.items?.properties ?? schema?.properties ?? (Array.isArray(schema) ? schema : null)
@@ -68,7 +71,7 @@ const fieldList = (campaign?: RecordData): Field[] => {
   return []
 }
 const optOutFlag = (item?: RecordData) => !!item && (
-  item.optedOut === true || item.optOut === true || item.doNotCall === true || item.dnc === true ||
+  item.optedOut === true || item.optOut === true || item.doNotCall === true || item.dnc === true || item.consent === 'revoked' ||
   optedStatuses.has(statusOf(item)) || !!(item.optOutAt ?? item.optedOutAt)
 )
 const evidenceFor = (call: RecordData) => call.evidence ?? extraction(call)?.evidence ?? call.extractionEvidence
@@ -93,17 +96,6 @@ function download(name: string, type: string, body: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1_000)
 }
 
-function CampaignPicker({ data, campaignId, setCampaignId }: Props) {
-  const campaigns = array(data?.campaigns)
-  return <label className="field">
-    <span>Кампания</span>
-    <select value={campaignId || ''} onChange={event => setCampaignId(event.target.value)}>
-      <option value="">Все кампании</option>
-      {!!campaignId && !campaigns.some(c => idOf(c) === campaignId) && <option value={campaignId}>{campaignId}</option>}
-      {campaigns.map(c => <option key={idOf(c)} value={idOf(c)}>{titleOf(c) || idOf(c)}</option>)}
-    </select>
-  </label>
-}
 const Empty = ({ children }: { children: string }) => <p role="status" className="muted">{children}</p>
 const views: { id: View; label: string }[] = [
   { id: 'funnel', label: 'Воронка' }, { id: 'structured', label: 'Структурированные данные' },
@@ -122,7 +114,7 @@ function markOptOut(setData: Props['setData'], call: RecordData, contact?: Recor
       ...prev,
       optOuts: exists ? optOuts : [...optOuts, { id: contactId || phone, contactId, phone, name: nameFor(call, contact), campaignId: campaignOf(call), date: now, reason: 'Отметка оператора' }],
       contacts: array(prev?.contacts).map(c => (contactId && idOf(c) === contactId) || (phone && phoneOf(c) === phone) ?
-        { ...c, optedOut: true, doNotCall: true, optOutAt: c.optOutAt ?? now } : c)
+        { ...c, optOut: true, optedOut: true, doNotCall: true, consent: 'revoked', optOutAt: c.optOutAt ?? now } : c)
     }
   })
 }
@@ -158,21 +150,23 @@ export function Results(props: Props) {
   const { data, campaignId } = props
   const [view, setView] = useState<View>('funnel')
   const [notice, setNotice] = useState('')
+  const [format, setFormat] = useState<'auto' | 'single' | 'many'>('auto')
   const tabId = useId()
   const { calls, contacts, campaign, targets, optOuts } = useMemo(() => scopedData(data, campaignId), [data, campaignId])
-  const modeName = String(campaign?.extractionMode ?? campaign?.resultMode ?? campaign?.schemaMode ?? campaign?.resultCardinality ?? campaign?.mode ?? campaign?.schema?.mode ?? campaign?.extractionSchema?.mode ?? '').toLowerCase()
+  const modeName = String(campaign?.extractionMode ?? campaign?.resultMode ?? campaign?.schemaMode ?? campaign?.resultCardinality ?? campaign?.cardinality ?? campaign?.schema?.cardinality ?? campaign?.schema?.mode ?? campaign?.extractionSchema?.mode ?? campaign?.mode ?? '').toLowerCase()
   const modesMany = ['1:n','1-many','1_to_many','many','table','list','rows','multi','one_to_many','one-to-many']
-  const many = modesMany.includes(modeName) || campaign?.schema?.type === 'array' || campaign?.extractionSchema?.type === 'array' || (!modeName && calls.some(c => rowOutput(c).length > 1))
+  const configuredMany = modesMany.includes(modeName) || campaign?.schema?.type === 'array' || campaign?.extractionSchema?.type === 'array'
+  const many = configuredMany || (!modeName && (format === 'many' || (format === 'auto' && calls.some(c => rowOutput(c, true).length > 1))))
   const rows: ResultRow[] = calls.flatMap(call => {
-    const ret = rowOutput(call)
+    const ret = rowOutput(call, many)
     return (many ? ret : ret.slice(0, 1)).map((values, i) => ({ call, contact: contactFor(call, contacts), values, key: idOf(call) + '-' + i }))
   })
   const fieldMap = new Map<string, Field>(fieldList(campaign).map(f => [f.key, f]))
-  for (const row of rows) for (const key of Object.keys(row.values)) if (!fieldMap.has(key)) fieldMap.set(key, { key, label: key })
+  for (const row of rows) for (const key of Object.keys(row.values)) if (!fieldMap.has(key)) fieldMap.set(key, { key, label: labels[key] ?? key })
   const fields = [...fieldMap.values()]
   const unique = (list: RecordData[]) => new Set(list.map(c => contactIdOf(c) || phoneOf(c) || idOf(c)).filter(Boolean)).size
   const attempted = calls.filter(c => !pendingStatuses.has(statusOf(c)))
-  const answered = attempted.filter(c => answeredStatuses.has(statusOf(c)) || c.answered === true || !!c.answeredAt || rowOutput(c).length > 0)
+  const answered = attempted.filter(c => answeredStatuses.has(statusOf(c)) || c.answered === true || !!c.answeredAt || rowOutput(c, true).length > 0 || rowOutput(c).length > 0)
   const structured = answered.filter(c => rowOutput(c).length > 0)
   const stages = [
     { label: 'Контакты в кампании', total: targets.size },
@@ -207,8 +201,8 @@ export function Results(props: Props) {
     document.getElementById(tabId + '-' + views[index].id)?.focus()
   }
 
-  return <div className="grid outcomes">
-    <header className="toolbar"><div><h1>Результаты</h1><p className="muted">Сводка и данные по звонкам кампании.</p></div><CampaignPicker {...props} /></header>
+  return <div className="outcomes">
+    <div className="page-title"><div><h1>Результаты</h1><p className="muted">Сводка и данные по звонкам кампании.</p></div></div>
     <div className="tabs" role="tablist" aria-label="Результаты кампании">
       {views.map((viewItem, i) => <button key={viewItem.id} type="button" className={view === viewItem.id ? 'active' : ''} role="tab" id={tabId + '-' + viewItem.id} aria-selected={view === viewItem.id} aria-controls={tabId + '-panel'} tabIndex={view === viewItem.id ? 0 : -1} onClick={() => setView(viewItem.id)} onKeyDown={e => onTabKey(e, i)}>{viewItem.label}</button>)}
     </div>
@@ -226,6 +220,7 @@ export function Results(props: Props) {
         <p className="muted">Попыток звонка: {attempted.length} · Отписок: {optOuts.length}</p>
       </>}
       {view === 'structured' && <>
+        {!modeName && !configuredMany && <label className="field" style={{ maxWidth: '18rem', marginBottom: '.75rem' }}><span>Формат просмотра</span><select value={format} onChange={event => setFormat(event.target.value as typeof format)}><option value="auto">Авто</option><option value="single">1:1 · по звонкам</option><option value="many">1:N · по позициям</option></select></label>}
         <p className="muted">Формат {many ? '1:N (несколько записей на звонок)' : '1:1 (одна запись на звонок)'}. Записей: {rows.length}.</p>
         {rows.length ? <div className="table-wrap" style={{ overflowX: 'auto' }}><table>
           <thead><tr><th scope="col">Контакт</th><th scope="col">Звонок</th>{fields.map(f => <th scope="col" key={f.key}>{f.label}</th>)}</tr></thead>
@@ -259,12 +254,23 @@ function Transcript({ value }: { value: any }) {
     {lines.map((line, i) => {
       const speaker = line?.speaker ?? line?.role ?? line?.from
       const actor = ['agent','assistant','ai','bot'].includes(speaker) ? 'Агент' : ['user','customer','contact','human'].includes(speaker) ? 'Собеседник' : speaker
-      return <li key={line?.id ?? i}><strong>{actor || 'Реплика'}</strong>{line?.time !== undefined ? ' · ' + display(line.time) : ''}
+      return <li key={line?.id ?? i}><strong>{actor || 'Реплика'}</strong>{(line?.time ?? line?.at) !== undefined ? ' · ' + display(line.time ?? line.at) : ''}
         <p>{typeof line === 'string' ? line : display(line?.text ?? line?.content ?? line?.message ?? line?.utterance)}</p>
       </li>
     })}
   </ol>
   return <InspectValue value={value?.text ?? value} empty="Транскрипт для звонка отсутствует." />
+}
+
+function Evidence({ value }: { value: any }) {
+  if (Array.isArray(value) && value.length && value.every(item => record(item) && (item.text || item.quote))) return <ol>
+    {value.map((item, index) => <li key={item.id ?? index}>
+      {item.field ? <strong>{display(labels[item.field] ?? item.field)} </strong> : null}
+      {(item.at ?? item.timestamp) ? <time>{display(item.at ?? item.timestamp)} </time> : null}
+      <q>{display(item.text ?? item.quote)}</q>
+    </li>)}
+  </ol>
+  return <InspectValue value={value} empty="Цитат или иных подтверждений нет." />
 }
 
 export function CallLog(props: Props) {
@@ -274,9 +280,11 @@ export function CallLog(props: Props) {
   const [status, setStatus] = useState('')
   const [notice, setNotice] = useState('')
   const { calls, contacts } = useMemo(() => scopedData(data, campaignId), [data, campaignId])
+  const statuses = [...new Set(calls.map(statusOf).filter(Boolean))]
+  const activeStatus = statuses.includes(status) ? status : ''
   const matches = calls.filter(call => {
     const contact = contactFor(call, contacts)
-    return (!status || statusOf(call) === status) &&
+    return (!activeStatus || statusOf(call) === activeStatus) &&
       [idOf(call), nameFor(call, contact), phoneOf(contact) || phoneOf(call)].join(' ').toLowerCase().includes(query.trim().toLowerCase())
   })
   const selected = matches.find(c => idOf(c) === selectedId) ?? matches[0]
@@ -285,15 +293,14 @@ export function CallLog(props: Props) {
     (!!contactIdOf(selected) && contactIdOf(o) === contactIdOf(selected)) ||
     (!!(phoneOf(person) || phoneOf(selected)) && phoneOf(o) === (phoneOf(person) || phoneOf(selected)))))
   const canOptOut = !!selected && !!(contactIdOf(selected) || idOf(person) || phoneOf(person) || phoneOf(selected))
-  const statuses = [...new Set(calls.map(statusOf).filter(Boolean))]
   const panelId = useId()
 
-  return <div className="grid outcomes">
-    <header className="toolbar"><div><h1>Журнал звонков</h1><p className="muted">История попыток и детали каждого звонка.</p></div><CampaignPicker {...props} /></header>
+  return <div className="outcomes">
+    <div className="page-title"><div><h1>Журнал звонков</h1><p className="muted">История попыток и детали каждого звонка.</p></div></div>
     <section className="panel">
       <div className="toolbar">
         <label className="field"><span>Поиск</span><input type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder="Имя, номер или ID" /></label>
-        <label className="field"><span>Статус</span><select value={statuses.includes(status) ? status : ''} onChange={e => setStatus(e.target.value)}>
+        <label className="field"><span>Статус</span><select value={activeStatus} onChange={e => setStatus(e.target.value)}>
           <option value="">Все статусы</option>{statuses.map(s => <option key={s} value={s}>{statusLabels[s] || s}</option>)}
         </select></label>
       </div>
@@ -308,14 +315,15 @@ export function CallLog(props: Props) {
         })}</tbody>
       </table></div> : <Empty>Звонки по этому фильтру не найдены.</Empty>}
     </section>
-    {selected && <section id={panelId} className="panel grid">
+    {selected && <section id={panelId} className="panel">
       <div className="toolbar"><div><h2>{nameFor(selected, person)}</h2><p className="muted">{prettyDate(dateOf(selected))} · {statusText(selected)} · {display(idOf(selected))}</p></div>
         {canOptOut && <button type="button" disabled={alreadyOpted} onClick={() => { markOptOut(setData, selected, person); setNotice('Контакт добавлен в список «Не звонить».') }}>{alreadyOpted ? 'Не звонить' : 'Добавить в «Не звонить»'}</button>}
       </div>
       {notice && <p role="status">{notice}</p>}
+      <p className="muted">{selected.simulated ? 'Симуляция · ' : ''}{selected.duration != null ? 'Длительность: ' + selected.duration + ' сек. · ' : ''}{typeof selected.result === 'string' ? selected.result : ''}{selected.stage ? ' · Этап: ' + display(selected.stage) : ''}</p>
       <details open><summary>Транскрипт</summary><Transcript value={selected.transcript ?? selected.messages ?? selected.turns ?? selected.dialogue} /></details>
       <details open><summary>Извлечённые данные</summary><InspectValue value={rowOutput(selected)} empty="Из этого звонка не извлечено данных." /></details>
-      <details><summary>Основания извлечения</summary><InspectValue value={evidenceFor(selected)} empty="Цитат или иных подтверждений нет." /></details>
+      <details><summary>Основания извлечения</summary><Evidence value={evidenceFor(selected)} /></details>
       <details><summary>Логи API</summary><InspectValue value={logsFor(selected, data)} empty="Нет записей вызовов API." /></details>
     </section>}
   </div>
