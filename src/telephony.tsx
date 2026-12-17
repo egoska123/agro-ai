@@ -8,7 +8,8 @@ export default function Telephony({data,setData,campaignId}:Props){
  const contacts=data.contacts.filter((c:any)=>c.campaignId===campaignId);
  const queue=data.queue.filter((c:any)=>c.campaignId===campaignId);
  let rows:any[]=[], parseError='';try{rows=csvRows(csv);}catch(e){parseError=(e as Error).message;}
- const preview=importPreview(rows.slice(1),cols,data.contacts,campaignId);
+ type Preview={key:number,phone:string|null,name:string,duplicate:boolean,consent:string,optOut:boolean};
+ const preview:Preview[]=importPreview(rows.slice(1),cols,data.contacts,campaignId);
  function enqueue(){setData((d:any)=>{
   const prior=new Set(d.queue.filter((q:any)=>q.campaignId===campaignId&&q.kind==='Первичный').map((q:any)=>q.contactId));
   const next=d.contacts.filter((c:any)=>c.campaignId===campaignId&&eligible(c)&&!prior.has(c.id)).map((c:any)=>({id:crypto.randomUUID(),campaignId,contactId:c.id,kind:'Первичный',status:'В очереди',attempts:0,scheduledAt:null}));
@@ -21,7 +22,7 @@ export default function Telephony({data,setData,campaignId}:Props){
  });}
  function saveImport(){
   if(!campaignId||cols.name===cols.phone||cols.consent===cols.phone||cols.consent===cols.name){setError('Сопоставь разные столбцы и выбери кампанию.');return;}
-  setData((d:any)=>({...d,contacts:[...d.contacts,...importPreview(rows.slice(1),cols,d.contacts,campaignId).filter(x=>x.phone&&!x.duplicate).map(x=>({...x,campaignId,id:crypto.randomUUID()}))]}));setCsv('');setError('');
+  setData((d:any)=>({...d,contacts:[...d.contacts,...(importPreview(rows.slice(1),cols,d.contacts,campaignId) as Preview[]).filter(x=>x.phone&&!x.duplicate).map(x=>({...x,campaignId,id:crypto.randomUUID()}))]}));setCsv('');setError('');
  }
  return <div><div className="page-title"><div><p className="eyebrow">ОПЕРАЦИИ</p><h1>Телефония и очередь</h1><p>Импорт базы, очередь и запланированные перезвоны.</p></div><span className="badge warn">Симуляция · без звонков</span></div>
  <div className="grid stats">{[['В очереди',queue.filter((x:any)=>x.status==='В очереди').length],['Активные звонки',0],['Перезвоны',queue.filter((x:any)=>x.kind==='Перезвон'&&x.status==='В очереди').length],['Доступные линии',0]].map(([k,v])=><div className="panel" key={k}><small>{k}</small><strong>{v}</strong></div>)}</div>
