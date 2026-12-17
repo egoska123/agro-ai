@@ -1,0 +1,3 @@
+import type {AppState} from './types';
+export const stages=['Новый','Нужна проверка','Готов к сделке','Отказ'];
+export const seed:AppState={campaigns:[{id:'agro',name:'Агрозакупки',status:'Черновик',agentId:'anna',description:'Синтетическая демонстрация',stages}],agents:[{id:'anna',name:'Анна',role:'Менеджер по закупкам',voice:'Демо',status:'Активен'}],contacts:[{id:'a',campaignId:'agro',name:'КФХ Рассвет (демо)',phone:'+12025550101',consent:'granted',status:'Готов'},{id:'b',campaignId:'agro',name:'ООО Поле (демо)',phone:'+12025550102',consent:'unknown',status:'Нет согласия'},{id:'c',campaignId:'agro',name:'КФХ Луг (демо)',phone:'+12025550103',consent:'revoked',status:'Отказ',optOut:true}],calls:[],connections:[],queue:[]};
