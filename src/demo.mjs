@@ -15,6 +15,8 @@ export function csvRows(s) {
 }
 export function normalizePhone(s){let n=String(s).trim().replace(/[\s()-]/g,'');if(/^8[0-9]{10}$/.test(n))n='+7'+n.slice(1);return /^\+[1-9]\d{7,14}$/.test(n)?n:null;}
 export function eligible(row){return row.consent==='granted'&&!row.optOut;}
+export function mayCall(row,contacts){return eligible(row)&&!contacts.some(c=>c.phone===row.phone&&(c.optOut||c.consent==='revoked'));}
+export function campaignAudience(contacts,campaign){const ids=Array.isArray(campaign?.contactIds)?new Set(campaign.contactIds):null;return contacts.filter(c=>ids?ids.has(c.id):c.campaignId===campaign?.id);}
 export function importPreview(rows, cols, contacts, campaignId) {
   const seen=new Set(contacts.filter(c=>c.campaignId===campaignId).map(c=>c.phone));const blocked=new Set(contacts.filter(c=>c.optOut||c.consent==='revoked').map(c=>c.phone));
   return rows.map((row,i)=>{const phone=normalizePhone(row[cols.phone]??'');const duplicate=!!phone&&seen.has(phone);if(phone)seen.add(phone);const allow=cols.consent<0?'':String(row[cols.consent]??'').trim().toLowerCase();

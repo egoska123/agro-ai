@@ -65,7 +65,7 @@ const fieldList = (campaign?: RecordData): Field[] => {
   const fields = campaign?.fields ?? schema?.fields ?? schema?.items?.fields ?? schema?.items?.properties ?? schema?.properties ?? (Array.isArray(schema) ? schema : null)
   if (Array.isArray(fields)) return fields.flatMap(f => {
     const key = typeof f === 'string' ? f : f?.key ?? f?.name ?? f?.id
-    return key ? [{ key: String(key), label: String(f?.label ?? f?.title ?? key) }] : []
+    return key ? [{ key: String(key), label: String(f?.label ?? f?.title ?? f?.name ?? labels[key] ?? key) }] : []
   })
   if (record(fields)) return Object.entries(fields).map(([key,f]) => ({ key, label: String(f?.label ?? f?.title ?? key) }))
   return []
@@ -101,6 +101,15 @@ const views: { id: View; label: string }[] = [
   { id: 'funnel', label: 'Воронка' }, { id: 'structured', label: 'Структурированные данные' },
   { id: 'optout', label: 'Отписки' }, { id: 'exports', label: 'Экспорт' }
 ]
+
+const groupsFor = (campaign?: RecordData) => array(campaign?.groups ?? campaign?.schema?.groups ?? campaign?.extractionSchema?.groups)
+const groupKey = (group: RecordData) => String(group.key ?? group.id ?? group.name ?? '')
+function rowsForGroup(call: RecordData, group: RecordData, onlyGroup: boolean) {
+  const key = groupKey(group)
+  const value = extraction(call)
+  const candidates = [value?.[key], value?.data?.[key], value?.values?.[key], value?.groups?.[key], call.groups?.[key], call[key], onlyGroup && call.simulated ? call.items : undefined]
+  return array(candidates.find(Array.isArray)).map(v => record(v.values) ? v.values : v)
+}
 
 function markOptOut(setData: Props['setData'], call: RecordData, contact?: RecordData) {
   const contactId = idOf(contact) || contactIdOf(call)
@@ -150,18 +159,21 @@ export function Results(props: Props) {
   const { data, campaignId } = props
   const [view, setView] = useState<View>('funnel')
   const [notice, setNotice] = useState('')
-  const [format, setFormat] = useState<'auto' | 'single' | 'many'>('auto')
+  const [format, setFormat] = useState('auto')
   const tabId = useId()
   const { calls, contacts, campaign, targets, optOuts } = useMemo(() => scopedData(data, campaignId), [data, campaignId])
   const modeName = String(campaign?.extractionMode ?? campaign?.resultMode ?? campaign?.schemaMode ?? campaign?.resultCardinality ?? campaign?.cardinality ?? campaign?.schema?.cardinality ?? campaign?.schema?.mode ?? campaign?.extractionSchema?.mode ?? campaign?.mode ?? '').toLowerCase()
   const modesMany = ['1:n','1-many','1_to_many','many','table','list','rows','multi','one_to_many','one-to-many']
   const configuredMany = modesMany.includes(modeName) || campaign?.schema?.type === 'array' || campaign?.extractionSchema?.type === 'array'
-  const many = configuredMany || (!modeName && (format === 'many' || (format === 'auto' && calls.some(c => rowOutput(c, true).length > 1))))
+  const groups = groupsFor(campaign)
+  const group = groups.find(g => format === 'group:' + groupKey(g))
+  const many = !!group || configuredMany || (!groups.length && !modeName && (format === 'many' || (format === 'auto' && calls.some(c => rowOutput(c, true).length > 1))))
   const rows: ResultRow[] = calls.flatMap(call => {
-    const ret = rowOutput(call, many)
+    const groupKeys = new Set(groups.map(groupKey))
+    const ret = group ? rowsForGroup(call, group, groups.length === 1) : rowOutput(call, many).map(values => Object.fromEntries(Object.entries(values).filter(([key]) => !groupKeys.has(key)))).filter(values => Object.keys(values).length)
     return (many ? ret : ret.slice(0, 1)).map((values, i) => ({ call, contact: contactFor(call, contacts), values, key: idOf(call) + '-' + i }))
   })
-  const fieldMap = new Map<string, Field>(fieldList(campaign).map(f => [f.key, f]))
+  const fieldMap = new Map<string, Field>(fieldList(group ? { fields: group.fields } : campaign).map(f => [f.key, f]))
   for (const row of rows) for (const key of Object.keys(row.values)) if (!fieldMap.has(key)) fieldMap.set(key, { key, label: labels[key] ?? key })
   const fields = [...fieldMap.values()]
   const unique = (list: RecordData[]) => new Set(list.map(c => contactIdOf(c) || phoneOf(c) || idOf(c)).filter(Boolean)).size
@@ -182,9 +194,9 @@ export function Results(props: Props) {
     calledAt: dateOf(call) ?? null, status: call.status ?? call.outcome ?? '', values: Object.fromEntries(Object.entries(values).map(([k,v]) => [k, fieldValue(v)]))
   }))
   const exportRows = (format: 'csv' | 'json') => {
-    const stem = 'results-' + (campaignId || 'all').replace(/[^a-z0-9_-]/gi, '_')
+    const stem = 'results-' + (campaignId || 'all').replace(/[^a-z0-9_-]/gi, '_') + (group ? '-' + groupKey(group).replace(/[^a-z0-9_-]/gi, '_') : '')
     if (format === 'json') {
-      download(stem + '.json', 'application/json;charset=utf-8', JSON.stringify({ campaignId: campaignId || null, cardinality: many ? '1:N' : '1:1', fields, rows: resultRows() }, null, 2))
+      download(stem + '.json', 'application/json;charset=utf-8', JSON.stringify({ campaignId: campaignId || null, cardinality: many ? '1:N' : '1:1', table: group ? groupKey(group) : null, fields, rows: resultRows() }, null, 2))
     } else {
       const header = ['ID звонка','Контакт','Телефон','Дата звонка','Статус', ...fields.map(f => f.label)]
       const body = resultRows().map(r => [r.callId, r.contact, r.phone, r.calledAt, r.status, ...cellsFor(fields, r.values)])
@@ -218,9 +230,23 @@ export function Results(props: Props) {
           </li>)}
         </ol>
         <p className="muted">Попыток звонка: {attempted.length} · Отписок: {optOuts.length}</p>
+        {(array(campaign?.funnel).length > 0 || Array.isArray(campaign?.stages)) && <details>
+          <summary>Этапы кампании</summary>
+          <ul>{(array(campaign?.funnel).length ? array(campaign?.funnel) : Array.isArray(campaign?.stages) ? campaign.stages : []).map((stage: any, i: number) => {
+            const name = typeof stage === 'string' ? stage : titleOf(stage)
+            if (!name) return null
+            return <li key={idOf(stage) || i}>{name}: <strong>{unique(calls.filter(call => call.stage === name || call.stageId === stage?.id && !!stage?.id))}</strong></li>
+          })}</ul>
+        </details>}
       </>}
       {view === 'structured' && <>
-        {!modeName && !configuredMany && <label className="field" style={{ maxWidth: '18rem', marginBottom: '.75rem' }}><span>Формат просмотра</span><select value={format} onChange={event => setFormat(event.target.value as typeof format)}><option value="auto">Авто</option><option value="single">1:1 · по звонкам</option><option value="many">1:N · по позициям</option></select></label>}
+        {(groups.length > 0 || (!modeName && !configuredMany)) && <label className="field" style={{ maxWidth: '18rem', marginBottom: '.75rem' }}><span>Формат просмотра</span>
+          <select value={groups.length ? group ? format : 'single' : format.startsWith('group:') ? 'auto' : format} onChange={event => setFormat(event.target.value)}>
+            {!groups.length && <option value="auto">Авто</option>}
+            <option value="single">1:1 · по звонкам</option>
+            {groups.length ? groups.map(g => <option key={groupKey(g)} value={'group:' + groupKey(g)}>1:N · {titleOf(g) || groupKey(g)}</option>) : <option value="many">1:N · по позициям</option>}
+          </select>
+        </label>}
         <p className="muted">Формат {many ? '1:N (несколько записей на звонок)' : '1:1 (одна запись на звонок)'}. Записей: {rows.length}.</p>
         {rows.length ? <div className="table-wrap" style={{ overflowX: 'auto' }}><table>
           <thead><tr><th scope="col">Контакт</th><th scope="col">Звонок</th>{fields.map(f => <th scope="col" key={f.key}>{f.label}</th>)}</tr></thead>
@@ -235,7 +261,7 @@ export function Results(props: Props) {
         <tbody>{optOuts.map((o, i) => <tr key={idOf(o) || phoneOf(o) || i}><th scope="row">{titleOf(o) || 'Без имени'}</th><td>{display(phoneOf(o))}</td><td>{prettyDate(o.optOutAt ?? o.optedOutAt ?? dateOf(o))}</td><td>{display(o.reason ?? o.optOutReason)}</td></tr>)}</tbody>
       </table></div> : <Empty>В выбранной кампании нет отписок.</Empty>)}
       {view === 'exports' && <>
-        <p className="muted">В файл войдут {rows.length} записей по текущему выбору кампании.</p>
+        <p className="muted">В файл войдут {rows.length} записей: {group ? titleOf(group) : many ? 'позиции 1:N' : 'данные звонков 1:1'}.</p>
         <div className="toolbar"><button type="button" onClick={() => exportRows('csv')} disabled={!rows.length}>Скачать CSV</button><button type="button" onClick={() => exportRows('json')} disabled={!rows.length}>Скачать JSON</button></div>
         <p role="status">{notice}</p>
       </>}
